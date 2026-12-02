@@ -307,6 +307,7 @@ def _slice_dict(sl: tz.DaySlice, day_start_abs: int, ev: Event, cal: Calendar) -
         "key": f"{ev.uid}@{sl.date}",
         "event_uid": ev.uid,
         "event_no": ev.id,
+        "kind": "event",
         "calendar_id": ev.calendar_id,
         "calendar_name": cal.name,
         "color": cal.color,
@@ -325,8 +326,50 @@ def _slice_dict(sl: tz.DaySlice, day_start_abs: int, ev: Event, cal: Calendar) -
     }
 
 
+def _occurrence_slice_dict(sl: tz.DaySlice, day_start_abs: int, occ: dict[str, Any],
+                           cal: Calendar) -> dict[str, Any]:
+    def rel(p: tz.GeometryPiece) -> dict[str, Any]:
+        d = p.to_dict()
+        d["start_local_min"] = p.start_local_min - day_start_abs
+        d["end_local_min"] = p.end_local_min - day_start_abs
+        return d
+
+    # 系列实例的 event_uid 字段直接放永久实例键，保证同开始的两个实例键不同、
+    # 布局与冲突集合无需特殊处理即可区分，绝不因开始相同而合并。
+    return {
+        "key": f"{occ['instance_key']}@{sl.date}",
+        "event_uid": occ["instance_key"],
+        "event_no": occ["layout_no"],
+        "kind": "series",
+        "series_uid": occ["series_uid"],
+        "series_id": occ["series_id"],
+        "instance_key": occ["instance_key"],
+        "candidate_no": occ["candidate_no"],
+        "series_revision_no": occ["revision_no"],
+        "instance_status": occ["status"],
+        "frozen": occ["frozen"],
+        "exception_kind": occ["exception_kind"],
+        "calendar_id": occ["calendar_id"],
+        "calendar_name": cal.name,
+        "color": cal.color,
+        "title": occ["title"],
+        "description": occ.get("description", ""),
+        "created_zone_id": occ["created_zone_id"],
+        "revision": occ["revision_no"],
+        "date": sl.date,
+        "start_utc_min": sl.start_utc_min,
+        "end_utc_min": sl.end_utc_min,
+        "start_local_min": sl.start_local_min - day_start_abs,
+        "end_local_min": sl.end_local_min - day_start_abs,
+        "layout_start": sl.layout_start - day_start_abs,
+        "layout_end": sl.layout_end - day_start_abs,
+        "geometry": [rel(p) for p in sl.geometry],
+    }
+
+
 def build_day_payload(db: Session, user: User, table: dict[str, Any], zone: tz.Zone,
-                      date_str: str, events: list[Event], calendars: dict[int, Calendar]) -> dict[str, Any]:
+                      date_str: str, events: list[Event], occurrences: list[dict[str, Any]],
+                      calendars: dict[int, Calendar]) -> dict[str, Any]:
     day_start_abs, day_end_abs = tz.day_wall_bounds(date_str, table)
     slices: list[dict[str, Any]] = []
     for ev in events:
@@ -337,6 +380,19 @@ def build_day_payload(db: Session, user: User, table: dict[str, Any], zone: tz.Z
         if cal is None:  # pragma: no cover
             continue
         slices.append(_slice_dict(sl, day_start_abs, ev, cal))
+
+    for occ in occurrences:
+        if occ["status"] not in ("scheduled", "rescheduled") or occ["start_utc_min"] is None:
+            continue
+        sl = tz.slice_event_to_day(
+            occ["instance_key"], occ["start_utc_min"], occ["end_utc_min"], zone, date_str
+        )
+        if sl is None:
+            continue
+        cal = calendars.get(occ["calendar_id"])
+        if cal is None:  # pragma: no cover
+            continue
+        slices.append(_occurrence_slice_dict(sl, day_start_abs, occ, cal))
 
     items = [
         LayoutItem(
@@ -384,7 +440,17 @@ def build_grid(db: Session, user: User, zone_id: str, start_date: str, days: int
     utc_lo = min(w0 - seg.offset_min for seg in zone.segments)
     utc_hi = max(w1 - seg.offset_min for seg in zone.segments)
     events = _events_in_utc_window(db, user, utc_lo, utc_hi, calendar_id)
-    cal_ids = {e.calendar_id for e in events}
+
+    # 周期系列实例：动态展开当前修订；例外（改期/墓碑）按永久实例键覆盖，
+    # 含窗外原候选被改进当前窗口、原在窗内被改出去两种情况。
+    from . import series_service as ssvc
+    occurrences_raw = ssvc.collect_series_occurrences(db, user, utc_lo, utc_hi, calendar_id)
+    # 布局第三排序键要求确定性整数：普通事件用数值 id，系列实例用高位段编号
+    for idx, occ in enumerate(occurrences_raw):
+        occ["layout_no"] = 900_000_000 + idx
+    occurrences_render = [o for o in occurrences_raw if o["status"] in ("scheduled", "rescheduled")]
+
+    cal_ids = {e.calendar_id for e in events} | {o["calendar_id"] for o in occurrences_raw}
     calendars = {
         c.id: c for c in db.scalars(select(Calendar).where(Calendar.id.in_(cal_ids or [0]))).all()
     }
@@ -392,15 +458,23 @@ def build_grid(db: Session, user: User, zone_id: str, start_date: str, days: int
     day_payloads: list[dict[str, Any]] = []
     cur = d0
     for _ in range(days):
-        day_payloads.append(build_day_payload(db, user, table, zone, cur.isoformat(), events, calendars))
+        day_payloads.append(
+            build_day_payload(db, user, table, zone, cur.isoformat(), events, occurrences_raw, calendars)
+        )
         cur += timedelta(days=1)
 
-    # UTC 真实交叠冲突对（半开，终点==起点不算）
+    # UTC 真实交叠冲突对（半开，终点==起点不算）：普通事件 + 系列实例统一计算
+    intervals: list[tuple[str, int, int]] = [
+        (e.uid, e.start_utc_min, e.end_utc_min) for e in events
+    ]
+    intervals.extend(
+        (o["instance_key"], o["start_utc_min"], o["end_utc_min"]) for o in occurrences_render
+    )
     conflict_pairs: list[dict[str, Any]] = []
-    for i, a in enumerate(events):
-        for b in events[i + 1 :]:
-            if tz.intervals_overlap_utc(a.start_utc_min, a.end_utc_min, b.start_utc_min, b.end_utc_min):
-                conflict_pairs.append({"event_uid_a": a.uid, "event_uid_b": b.uid})
+    for i, (ka, sa, ea) in enumerate(intervals):
+        for kb, sb, eb in intervals[i + 1 :]:
+            if tz.intervals_overlap_utc(sa, ea, sb, eb):
+                conflict_pairs.append({"event_uid_a": ka, "event_uid_b": kb})
 
     return {
         "zone": {"id": zone.id, "name": zone.name},
@@ -410,5 +484,6 @@ def build_grid(db: Session, user: User, zone_id: str, start_date: str, days: int
         "table_epoch_utc": table["epoch_utc"],
         "days_payload": day_payloads,
         "events": [event_dict(e) for e in events],
+        "series_occurrences": occurrences_raw,
         "conflict_pairs": conflict_pairs,
     }

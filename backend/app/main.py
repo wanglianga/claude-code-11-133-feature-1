@@ -14,7 +14,7 @@ from sqlalchemy import text
 from . import calendar_service as svc
 from .config import settings
 from .database import engine, init_db
-from .routers import auth, calendars, calendar_view, events, operations, tz as tz_router
+from .routers import auth, calendars, calendar_view, events, operations, series, tz as tz_router
 from . import tzengine
 
 app = FastAPI(
@@ -45,6 +45,7 @@ app.include_router(auth.router)
 app.include_router(calendars.router)
 app.include_router(tz_router.router)
 app.include_router(events.router)
+app.include_router(series.router)
 app.include_router(calendar_view.router)
 app.include_router(operations.router)
 

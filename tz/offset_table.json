@@ -26,7 +26,7 @@
       "segments": [
         { "start_utc_min": -720, "end_utc_min": 120, "offset_min": 60 },
         { "start_utc_min": 120, "end_utc_min": 300, "offset_min": 120 },
-        { "start_utc_min": 300, "end_utc_min": 1058400, "offset_min": 60 }
+        { "start_utc_min": 300, "end_utc_min": 2103840, "offset_min": 60 }
       ]
     },
     {
@@ -34,7 +34,7 @@
       "name": "虚构 Beta 区（BXT）",
       "description": "恒定偏移 +420 分钟（UTC+07:00），用于跨地区投影对照。",
       "segments": [
-        { "start_utc_min": -720, "end_utc_min": 1058400, "offset_min": 420 }
+        { "start_utc_min": -720, "end_utc_min": 2103840, "offset_min": 420 }
       ]
     },
     {
@@ -42,7 +42,7 @@
       "name": "虚构 Gamma 区（GXT）",
       "description": "恒定偏移 -300 分钟（UTC-05:00），用于跨地区投影对照。",
       "segments": [
-        { "start_utc_min": -720, "end_utc_min": 1058400, "offset_min": -300 }
+        { "start_utc_min": -720, "end_utc_min": 2103840, "offset_min": -300 }
       ]
     },
     {
@@ -52,7 +52,7 @@
       "segments": [
         { "start_utc_min": -720, "end_utc_min": 600, "offset_min": 0 },
         { "start_utc_min": 600, "end_utc_min": 1200, "offset_min": 60 },
-        { "start_utc_min": 1200, "end_utc_min": 1058400, "offset_min": 0 }
+        { "start_utc_min": 1200, "end_utc_min": 2103840, "offset_min": 0 }
       ]
     }
   ]

@@ -13,6 +13,8 @@ import {
   type EventInfo,
   type GridResponse,
   type OffsetTable,
+  type SeriesInfo,
+  type Slice,
   type UserInfo,
 } from './api/client';
 import { getZone, resolveDateTime, formatUtcMin } from './core/tz';
@@ -24,6 +26,9 @@ import TopBar, { type ViewMode } from './components/TopBar';
 import Sidebar from './components/Sidebar';
 import CalendarGrid from './components/CalendarGrid';
 import EventModal, { type ModalState } from './components/EventModal';
+import SeriesCreateModal from './components/SeriesCreateModal';
+import InstanceModal, { type InstanceModalTarget } from './components/InstanceModal';
+import SeriesEditModal from './components/SeriesEditModal';
 import AmbiguousChoiceDialog from './components/AmbiguousChoiceDialog';
 import Diagnostics, { type DiffRecord } from './components/Diagnostics';
 
@@ -46,6 +51,9 @@ export default function App() {
   const [loadingGrid, setLoadingGrid] = useState(false);
   const [gridError, setGridError] = useState<string | null>(null);
   const [modal, setModal] = useState<ModalState | null>(null);
+  const [seriesCreateOpen, setSeriesCreateOpen] = useState(false);
+  const [instanceTarget, setInstanceTarget] = useState<InstanceModalTarget | null>(null);
+  const [editingSeries, setEditingSeries] = useState<SeriesInfo | null>(null);
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [diagOpen, setDiagOpen] = useState(false);
   const [lastDiff, setLastDiff] = useState<DiffRecord | null>(null);
@@ -318,6 +326,34 @@ export default function App() {
     notify(`会议「${ev.title}」已删除，其在各显示日的分片已一并移除`, 'success');
   }
 
+  function openSeriesCreate() {
+    setSeriesCreateOpen(true);
+  }
+
+  function openInstance(slice: Slice) {
+    if (!grid || !slice.instance_key || !slice.series_uid) return;
+    const occurrence = grid.series_occurrences?.find((o) => o.instance_key === slice.instance_key);
+    if (!occurrence) {
+      notify('未找到该周期实例数据，请刷新后重试', 'error');
+      return;
+    }
+    setInstanceTarget({
+      occurrence,
+      seriesTitle: slice.title,
+      currentRevision: slice.series_revision_no ?? occurrence.revision_no,
+    });
+  }
+
+  async function editWholeSeries(uid: string) {
+    setInstanceTarget(null);
+    try {
+      const detail = await api.seriesDetail(uid);
+      setEditingSeries(detail.series);
+    } catch (e) {
+      notify((e as Error).message || '加载系列失败', 'error');
+    }
+  }
+
   if (booting) {
     return (
       <div style={{ display: 'grid', placeItems: 'center', height: '100%', color: 'var(--text-2)', fontWeight: 700 }}>
@@ -371,6 +407,9 @@ export default function App() {
               显示时区 <b>{zoneId}</b>（切换只改投影） · 事件以 UTC 整数分钟存储于 PostgreSQL
             </span>
             <span className="spacer" />
+            <button className="hint-pill series" onClick={openSeriesCreate} title="创建有限次数的周期系列">
+              ➕ 新建周期系列
+            </button>
             <button className="hint-pill" onClick={jumpToScenario} title="加载题目规定的锚点场景日">
               🎯 跳转 2026-01-01 锚点场景
             </button>
@@ -385,6 +424,7 @@ export default function App() {
             calendars={calendars}
             onOpenCreate={openCreate}
             onOpenEdit={openEdit}
+            onOpenInstance={openInstance}
             onMove={handleMove}
             onResize={handleResize}
           />
@@ -404,6 +444,51 @@ export default function App() {
           onSaved={handleSaved}
           onConflict={handleConflict}
           onDeleted={handleDeleted}
+          notify={notify}
+        />
+      )}
+
+      {seriesCreateOpen && table && (
+        <SeriesCreateModal
+          table={table}
+          defaultZoneId={zoneId}
+          calendars={calendars}
+          presetCalendarId={selectedCalId ?? calendars.find((c) => c.is_visible)?.id ?? calendars[0]?.id ?? null}
+          presetDate={gridStart}
+          onClose={() => setSeriesCreateOpen(false)}
+          onCreated={async (info) => {
+            setSeriesCreateOpen(false);
+            await loadGrid();
+            notify(`周期系列「${info.title}」已创建：${info.candidate_count} 次候选，零解跳过 ${info.skipped_count} 次`, 'success');
+          }}
+          notify={notify}
+        />
+      )}
+
+      {instanceTarget && table && (
+        <InstanceModal
+          table={table}
+          target={instanceTarget}
+          onClose={() => setInstanceTarget(null)}
+          onChanged={async () => {
+            setInstanceTarget(null);
+            await loadGrid();
+          }}
+          onEditWholeSeries={editWholeSeries}
+          notify={notify}
+        />
+      )}
+
+      {editingSeries && table && (
+        <SeriesEditModal
+          table={table}
+          calendars={calendars}
+          series={editingSeries}
+          onClose={() => setEditingSeries(null)}
+          onCommitted={async () => {
+            setEditingSeries(null);
+            await loadGrid();
+          }}
           notify={notify}
         />
       )}

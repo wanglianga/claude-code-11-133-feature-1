@@ -4,8 +4,9 @@
 [`tz/offset_table.json`](tz/offset_table.json)，不读取/猜测浏览器时区；事件以
 **UTC 整数分钟**与创建时区落库，区间左闭右开、终点严格晚于起点；显示时区切换
 只改变投影。支持建日历、创建/拖拽单次会议、日/周视图、冲突提示、区间分栏布局、
-零解拒绝与两解显式选择、乐观修订与 operation_id 幂等查询。账号为本地虚构账号，
-不接真实邮箱。
+零解拒绝与两解显式选择、乐观修订与 operation_id 幂等查询；并支持**有限周期系列**
+（锚定本地钟点的周例会：本地不随偏移漂移、零解占位计数、两解早晚策略、单次改期/
+取消墓碑、全系列修订预览与历史封存）。账号为本地虚构账号，不接真实邮箱。
 
 ---
 
@@ -38,8 +39,8 @@ docker compose up --build
 
 | 账号 | 显示名 | 内容 |
 | --- | --- | --- |
-| `ana` | Ana（跨区组织者） | 2 个日历、16 个种子事件，含全部题目场景（早晚密会组、贯穿长会、重复时刻双实例、跨午夜、跨区对照、今日会议） |
-| `bo` | Bo（成员） | 1 个日历、2 个 FIC-GAMMA 事件 |
+| `ana` | Ana（跨区组织者） | 2 个日历、16 个种子事件 + 1 个周期系列（每周四 09:00，8 次），含全部题目场景（早晚密会组、贯穿长会、重复时刻双实例、跨午夜、跨区对照、今日会议） |
+| `bo` | Bo（成员） | 1 个日历、2 个 FIC-GAMMA 事件 + 2 个周期系列（零解占位、回拨选晚） |
 | `chen` | Chen（成员） | 1 个日历、1 个 FIC-DELTA 事件 |
 
 也可以在登录页切换到「注册本地账号」创建新账号（用户名仅字母数字 `_.\-`，
@@ -122,13 +123,13 @@ cd /workspace/133/frontend
 > 以下命令均在本容器内**实际运行过**，结论为真实输出；完整逐项报告见
 > [`VERIFICATION_REPORT.md`](VERIFICATION_REPORT.md)（由脚本生成）。
 
-### 4.1 后端自动化测试（29 项全部通过）
+### 4.1 后端自动化测试（51 项全部通过）
 
 ```bash
 cd /workspace/133/backend
 DATABASE_URL=postgresql+psycopg://ccdev:ccdev@127.0.0.1:5432/ccdev_test \
   ../.venv/bin/python -m pytest tests/ -q
-# 结果：29 passed
+# 结果：51 passed
 ```
 
 `tests/` 覆盖：偏移表两个锚点的精确反解（`[180,240)` 零解、
@@ -136,14 +137,18 @@ DATABASE_URL=postgresql+psycopg://ccdev:ccdev@127.0.0.1:5432/ccdev_test \
 布局排序/最小可用列/半开边界/组宽/删桥拆组/拖动重排、API 全流程
 （注册登录、零解 422、两解 409+候选、修订冲突 409 不覆盖、operation_id
 幂等回放与按号查询、拖动保时长、跨午夜两片、切时区投影不变、冲突不拒绝、
-跨账号隔离）、种子场景与删除桥接长会一致性。测试使用独立库 `ccdev_test`，
-每用例清表。
+跨账号隔离）、种子场景与删除桥接长会一致性；以及**周期系列 22 项**
+（`test_recurrence.py` 11 项纯引擎 + `test_series_api.py` 11 项 HTTP）：
+计数边界与零解占位、星期多选、隔周、两解早晚策略、永久实例键、
+窗外移入/窗内取消/改出窗外、冻结实例不随偏移重算、修订按候选序号对应、
+无法对应不拼接、预览令牌防过期、100 次系列翻月、偏移变更预览历史保持。
+测试使用独立库 `ccdev_test`，每用例清表。
 
-### 4.2 前端核心逻辑测试与构建（11 项全部通过）
+### 4.2 前端核心逻辑测试与构建（20 项全部通过）
 
 ```bash
 cd /workspace/133/frontend
-./node_modules/.bin/vitest run      # 结果：Test Files 2 passed，Tests 12 passed
+./node_modules/.bin/vitest run      # 结果：Test Files 3 passed，Tests 20 passed
 ./node_modules/.bin/tsc --noEmit    # 结果：0 error
 ./node_modules/.bin/vite build      # 结果：built，dist 产出 index.html + assets
 ```
@@ -154,14 +159,14 @@ TS 引擎是 Python 引擎的同语义镜像，测试直接读取仓库根同一
 校验垂直交叠片段水平不重叠（回归曾出现先处理片段用未定型列数导致长会
 全宽覆盖、A1/A2 重叠的问题）。
 
-### 4.3 端到端场景脚本（对运行中的真实服务发 HTTP，37 项全部通过）
+### 4.3 端到端场景脚本（对运行中的真实服务发 HTTP，62 项全部通过）
 
 先按 3.1 启动后端并确保已 `python -m app.seed`，然后：
 
 ```bash
 cd /workspace/133
 .venv/bin/python scripts/verify_scenarios.py
-# 结果：SUMMARY: 37 passed, 0 failed；报告写入 VERIFICATION_REPORT.md
+# 结果：SUMMARY: 62 passed, 0 failed；报告写入 VERIFICATION_REPORT.md
 # 对 Docker/nginx 验收：BASE_URL=http://localhost:8080 .venv/bin/python scripts/verify_scenarios.py
 ```
 
@@ -196,8 +201,10 @@ A1/A2 重叠的 P0 缺陷，已修复并由上述回归测试与探针锁定。�
   `[start_utc_min, end_utc_min)`，`offset_min` 为整数分钟偏移；
   本地墙钟坐标 `local = utc + offset`。
   - `FIC-ALPHA`：`[-720,120) +60`、`[120,300) +120`（UTC 120 跳变，
-    本地 `[180,240)` 空缺）、`[300,1058400) +60`（UTC 300 回拨，
+    本地 `[180,240)` 空缺）、`[300,2103840) +60`（UTC 300 回拨，
     本地 `[360,420)` 重复，390 → UTC 270/+120 与 330/+60）。
+    覆盖窗延至 2030-01-01（2103840 = 1461 天），保证 100 次周系列全程可展开；
+    锚点跳变事实（段 1/2 与段 3 起点 300）保持不变。
   - 另有 `FIC-BETA`（+420 恒定）、`FIC-GAMMA`（-300 恒定）、
     `FIC-DELTA`（600/1200 双跳变）。覆盖范围外抛 `OutOfCoverage`，
     前后端均不回退浏览器时区。
@@ -228,6 +235,44 @@ A1/A2 重叠的 P0 缺陷，已修复并由上述回归测试与探针锁定。�
   `expected_revision`，不匹配返回 `409 REVISION_CONFLICT` 与当前事件，
   不覆盖旧数据；前端弹窗据此提示并加载最新版本。
 
+### 5.1 有限周期系列（周例会不漂移、单次改期、全系列修订）
+
+规则只含五要素（外加固定 UTC 时长与两解策略），实现于
+`backend/app/recurrence.py`（前端镜像 `frontend/src/core/recurrence.ts`）：
+
+| 要素 | 字段 | 说明 |
+| --- | --- | --- |
+| 锚定本地日期时间 | `anchor_date` + `anchor_minute` | 墙钟轴锚点，其星期必须在集合内 |
+| 源时区 | `zone_id` | 虚构偏移表中的区，反解全部依据创建时的表 |
+| 周间隔 | `interval_weeks` | 正整数，每隔 N 周 |
+| 星期集合 | `weekdays` | ISO 1..7，可多选，按日期先后展开 |
+| 次数 | `occurrence_count` | 正整数；**按原始候选计，含零解跳过/取消候选** |
+
+- **本地不漂移**：每候选的原本地日期时间恒为锚点钟点；通过偏移表反解 UTC。
+  源区偏移 +60→+120 后，本地仍 09:00、UTC 从 08:00 变 07:00（E2E 已钉）。
+- **反解三态**：零解标 `skipped`（不产生 UTC 区间，但占候选序号）；两解按系列
+  显式 `ambiguity_policy`（`earlier`/`later`）取解；唯一解直接采用。
+- **永久实例键**：`S<系列号>:<原本地绝对分钟>`，由系列号与原本地日期时间构成，
+  与反解出的 UTC 无关。单次改期只用该键覆盖新 UTC 区间，**绝不以新日期为键**；
+  取消保存墓碑（`series_exceptions.kind=cancel`）。因此把第四次改到第二次同日、
+  即使起点完全相同，页面也保留两个不同实例、布局分到不同列、绝不合并。
+- **固定 UTC 时长**：`duration_min` 为固定 UTC 分钟数；改期表单默认沿用。
+- **动态展开 + 冻结行**：未确认实例每次按当前偏移表现算（按窗逐次生成，少存
+  远期实例）；一旦被改期/取消或落在修订 cutover 之前，解释写入
+  `recurrence_instances` 冻结，偏移资料变更也不重算。窗口展开两路都覆盖：
+  窗外原候选被例外改进当前窗口、原在窗内被改出去（改期按生效区间判窗、墓碑按
+  原区间留痕）。
+- **全系列修订**：`POST /api/series/{uid}/revision-preview` 先返回旧→新对应关系
+  （严格按**候选序号**第 N 次↔第 N 次，不按当前排序拼接）、无法对应清单与
+  cutover；确认时 `carry_exceptions` 明确选择保留可携带例外或清除全部，
+  存在无法对应例外却要求携带时 409 挂起人工处理；`preview_token` 防止过期提交。
+  提交即新建 `series_revisions` 行，旧修订保留可回包；cutover 前历史实例（含
+  其例外）原样封存并保持原 UTC 解释。
+- **偏移资料变更预览**：`POST /api/series/{uid}/offset-preview` 接收假设偏移段，
+  只预览未来实例的 UTC 变化，冻结/历史已确认会议保持原 UTC，不落库。
+- 系列实例在网格中复用普通事件的同一套切片/分栏/冲突管线（切片带
+  `kind=series`、`instance_key`），实例块只读、点击打开单次操作弹窗。
+
 ## 6. 主要 API（OpenAPI：http://localhost:8000/docs）
 
 `POST /api/auth/register|login`、`GET /api/auth/me`、`POST /api/auth/logout`；
@@ -238,6 +283,17 @@ A1/A2 重叠的 P0 缺陷，已修复并由上述回归测试与探针锁定。�
 `POST /api/events/{uid}/move`、`DELETE /api/events/{uid}`；
 `GET /api/calendar/grid`、`GET /api/calendar/day-layout`；
 `GET /api/operations/{operation_id}`；`GET /api/health`。
+
+有限周期系列（写操作同样支持 `operation_id` 幂等）：
+
+- `GET/POST /api/series`、`GET /api/series/{uid}`（含规则、候选、全部修订、例外、冻结实例）；
+- `POST /api/series/{uid}/revision-preview`（旧→新候选对应关系、无法对应清单、preview_token）；
+- `POST /api/series/{uid}/revision`（确认新系列修订，`carry_exceptions` 明确保留/清除）；
+- `POST /api/series/{uid}/instances/{instance_key}/reschedule`（单次改期，新 UTC 区间覆盖）；
+- `POST /api/series/{uid}/instances/{instance_key}/cancel`（取消，保存墓碑）；
+- `DELETE /api/series/{uid}/instances/{instance_key}/exception`（撤销单次例外）；
+- `POST /api/series/{uid}/offset-preview`（偏移资料变更预览，历史保持原 UTC）。
+
 除注册/登录/健康检查外均需 `Authorization: Bearer <token>`。
 
 ## 7. 目录结构
@@ -251,23 +307,27 @@ A1/A2 重叠的 P0 缺陷，已修复并由上述回归测试与探针锁定。�
 ├── VERIFICATION_REPORT.md      # 最近一次实际验证报告
 ├── backend/
 │   ├── Dockerfile  entrypoint.sh  requirements.txt
-│   ├── tests/                  # pytest 29 项（引擎/布局/API/种子场景）
+│   ├── tests/                  # pytest 51 项（引擎/布局/API/种子场景/周期系列）
 │   └── app/
 │       ├── main.py config.py database.py models.py schemas.py
 │       ├── security.py deps.py operations.py
 │       ├── tzengine.py         # 时区引擎（权威）
+│       ├── recurrence.py       # 有限周期系列展开/修订预览引擎（权威）
+│       ├── series_service.py   # 系列领域服务（例外/修订/冻结/窗口收集）
 │       ├── layout.py           # 分组分栏与重排差异
-│       ├── calendar_service.py # 领域服务/切片/冲突
+│       ├── calendar_service.py # 领域服务/切片/冲突（网格并入系列实例）
 │       ├── seed.py             # 幂等种子（--reset 重建演示账号）
-│       └── routers/            # auth/calendars/tz/events/calendar_view/operations
+│       └── routers/            # auth/calendars/tz/events/series/calendar_view/operations
 └── frontend/
     ├── Dockerfile nginx.conf .dockerignore package.json vite.config.ts vitest.config.ts
     └── src/
         ├── main.tsx App.tsx styles.css
         ├── api/client.ts
-        ├── core/tz.ts layout.ts        # 与 Python 同构的引擎/布局
-        ├── core/*.test.ts              # vitest 12 项
+        ├── core/tz.ts layout.ts recurrence.ts  # 与 Python 同构的引擎/布局/系列
+        ├── core/*.test.ts                      # vitest 20 项
         ├── calendar/viewUtils.ts
         ├── utils/date.ts
-        └── components/                  # Login/TopBar/Sidebar/CalendarGrid/DayColumn/EventBlock/EventModal/Diagnostics
+        └── components/                  # Login/TopBar/Sidebar/CalendarGrid/DayColumn/EventBlock
+                                        # EventModal/SeriesCreateModal/InstanceModal/
+                                        # SeriesEditModal/AmbiguousChoiceDialog/Diagnostics
 ```

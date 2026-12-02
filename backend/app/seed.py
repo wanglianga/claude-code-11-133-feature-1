@@ -22,9 +22,10 @@ from datetime import date, timedelta
 
 from sqlalchemy import select
 
+from . import recurrence as rec
 from . import tzengine as tz
 from .database import SessionLocal, init_db
-from .models import Calendar, Event, User
+from .models import Calendar, Event, RecurrenceSeries, SeriesRevision, User
 from .security import hash_password
 
 DEMO_PASSWORD = "fictional123"
@@ -90,6 +91,48 @@ def _add_event(
     db.commit()
     db.refresh(ev)
     return ev
+
+
+def _get_or_create_series(
+    db,
+    calendar: Calendar,
+    marker: str,
+    title: str,
+    description: str,
+    rule_kwargs: dict,
+) -> RecurrenceSeries:
+    """幂等创建演示周期系列（按 日历+标题 去重）。"""
+    existing = db.scalar(
+        select(RecurrenceSeries).where(
+            RecurrenceSeries.calendar_id == calendar.id,
+            RecurrenceSeries.title == title,
+        )
+    )
+    if existing is not None:
+        return existing
+    table = tz.load_table()
+    rule = rec.validate_rule_payload(rule_kwargs, table)
+    zone = tz.get_zone(table, rule.zone_id)
+    series = RecurrenceSeries(
+        calendar_id=calendar.id, title=title, description=description,
+        current_revision_no=1,
+    )
+    db.add(series)
+    db.commit()
+    db.refresh(series)
+    db.add(SeriesRevision(
+        series_id=series.id, revision_no=1,
+        anchor_date=rule.anchor_date, anchor_minute=rule.anchor_minute,
+        zone_id=rule.zone_id, interval_weeks=rule.interval_weeks,
+        weekdays=",".join(str(d) for d in rule.weekdays),
+        occurrence_count=rule.occurrence_count, ambiguity_policy=rule.ambiguity_policy,
+        duration_min=rule.duration_min, zone_signature=rec.zone_signature(zone),
+        cutover_utc_min=None, is_current=True,
+    ))
+    db.commit()
+    db.refresh(series)
+    print(f"[seed] 周期系列 {marker}: id={series.id} title={title!r}")
+    return series
 
 
 def seed_all(reset: bool = False) -> dict[str, int]:
@@ -248,10 +291,43 @@ def seed_all(reset: bool = False) -> dict[str, int]:
             "FIC-BETA", today, 16 * 60, today, 16 * 60 + 30,
         )
 
+        # ---- 有限周期系列（演示：本地钟点锚定、零解占位、两解策略、次数计数）----
+        # ana 的常规例会锚到 01-08，保持 01-01 锚点场景日的原始布局拓扑不变；
+        # 含跳变日（零解/回拨）的两个系列放在 bo 日历，登录 bo 即可查看，
+        # 且不影响 ana 锚点日已钉死的 13 切片/单组宽 4 断言。
+        _get_or_create_series(
+            db, main_cal, "weekly-0900",
+            "【周期】Alpha 每周四 09:00 例会（8 次）",
+            "锚定本地 09:00 的有限周系列；偏移随偏移表变化时本地钟点不漂移，"
+            "UTC 自动调整。可在网格上对单次改期/取消，或编辑全系列生成新修订。",
+            {"anchor_date": "2026-01-08", "anchor_minute": 9 * 60, "zone_id": "FIC-ALPHA",
+             "interval_weeks": 1, "weekdays": [4], "occurrence_count": 8,
+             "ambiguity_policy": "earlier", "duration_min": 60},
+        )
+        _get_or_create_series(
+            db, bo_cal, "weekly-gap-0320",
+            "【周期】跳时空缺占位系列（03:20，4 次，首候选零解）",
+            "首个候选落在本地 [180,240) 空缺被标 skipped 但仍占第 1 次序号；"
+            "次数统计包含被跳过的候选。",
+            {"anchor_date": "2026-01-01", "anchor_minute": 3 * 60 + 20, "zone_id": "FIC-ALPHA",
+             "interval_weeks": 1, "weekdays": [4], "occurrence_count": 4,
+             "ambiguity_policy": "earlier", "duration_min": 30},
+        )
+        _get_or_create_series(
+            db, bo_cal, "weekly-fold-0630",
+            "【周期】回拨窗口显式选晚系列（周四 06:30，3 次，later 策略）",
+            "锚点落在本地 [360,420) 重复窗口；系列显式 later 策略，"
+            "两解时取 UTC 较晚的一次（偏移 +60）。",
+            {"anchor_date": "2026-01-01", "anchor_minute": 6 * 60 + 30, "zone_id": "FIC-ALPHA",
+             "interval_weeks": 1, "weekdays": [4], "occurrence_count": 3,
+             "ambiguity_policy": "later", "duration_min": 30},
+        )
+
         counts = {
             "users": db.query(User).count(),
             "calendars": db.query(Calendar).count(),
             "events": db.query(Event).count(),
+            "series": db.query(RecurrenceSeries).count(),
         }
         return counts
     finally:

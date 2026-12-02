@@ -36,6 +36,7 @@ interface Props {
   conflictUids: Set<string>;
   onCreateSelection: (date: string, startMin: number, endMin: number) => void;
   onEdit: (ev: EventInfo) => void;
+  onOpenInstance: (slice: import('../api/client').Slice) => void;
   onMove: (uid: string, date: string, startMin: number) => void;
   onResize: (uid: string, date: string, endMin: number) => void;
 }
@@ -157,6 +158,11 @@ export default function DayColumn(p: Props) {
     }
   }
 
+  /** 系列实例块为只读：点击打开实例操作弹窗（不参与拖拽/改结束）。 */
+  function onSeriesBlockClick(slice: import('../api/client').Slice) {
+    p.onOpenInstance(slice);
+  }
+
   const hours = Array.from({ length: 24 }, (_, i) => i);
   const createDrag = dragView?.kind === 'create' ? dragView : null;
   const moveDrag = dragView?.kind === 'move' ? dragView : null;
@@ -189,13 +195,14 @@ export default function DayColumn(p: Props) {
         </div>
       ))}
 
-      {/* 事件块（按布局报告的组内列号渲染） */}
+      {/* 事件块（按布局报告的组内列号渲染；系列实例块只读） */}
       {p.day.slices.map((s) => {
         const a = p.report.assignments[s.key];
         if (!a) return null;
         const cal = p.calendarById.get(s.calendar_id);
-        const isMoveSource = moveDrag?.uid === s.event_uid;
-        const isResizeSource = resizeDrag?.uid === s.event_uid;
+        const isSeries = s.kind === 'series';
+        const isMoveSource = !isSeries && moveDrag?.uid === s.event_uid;
+        const isResizeSource = !isSeries && resizeDrag?.uid === s.event_uid;
         return (
           <EventBlock
             key={s.key}
@@ -204,10 +211,12 @@ export default function DayColumn(p: Props) {
             color={cal?.color ?? s.color}
             conflict={p.conflictUids.has(s.event_uid)}
             sourceDragging={Boolean(isMoveSource || isResizeSource)}
+            readOnly={isSeries}
             onMovePointerDown={(e) => beginMove(e, s.event_uid, a.start)}
             onResizePointerDown={(e) => beginResize(e, s.event_uid, a.start, a.end)}
             onPointerMove={onBlockPointerMove}
             onPointerUp={onBlockPointerUp}
+            {...(isSeries ? { onClick: () => onSeriesBlockClick(s) } : {})}
           />
         );
       })}

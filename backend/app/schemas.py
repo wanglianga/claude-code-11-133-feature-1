@@ -81,6 +81,74 @@ class ResolveLocalRequest(BaseModel):
     minute_of_day: int = Field(ge=0, lt=1440)
 
 
+# ---------------------------------------------------------------------------
+# 有限周期系列
+# ---------------------------------------------------------------------------
+
+class SeriesRuleInput(BaseModel):
+    """系列规则五要素 + 固定 UTC 时长 + 两解策略。"""
+
+    anchor_date: str = Field(description="锚定本地日期 YYYY-MM-DD（其星期必须在 weekdays 内）")
+    anchor_minute: int = Field(ge=0, lt=1440, description="锚定当日墙钟分钟，如 09:00=540")
+    zone_id: str
+    interval_weeks: int = Field(ge=1, description="每隔正整数周")
+    weekdays: list[int] = Field(min_length=1, description="ISO 星期集合 1..7")
+    occurrence_count: int = Field(ge=1, description="正整数次数（含零解跳过/取消的候选）")
+    ambiguity_policy: Literal["earlier", "later"] = "earlier"
+    duration_min: int = Field(ge=1, description="固定 UTC 持续分钟数")
+
+
+class SeriesCreate(BaseModel):
+    calendar_id: int
+    title: str = Field(min_length=1, max_length=200)
+    description: str = Field(default="", max_length=10000)
+    rule: SeriesRuleInput
+    operation_id: str | None = None
+
+
+class SeriesRevisionPreviewRequest(BaseModel):
+    """改全系列前的预览请求：只给新规则，服务端返回旧→新对应关系。"""
+
+    rule: SeriesRuleInput
+
+
+class SeriesRevisionCreate(BaseModel):
+    """改全系列：新规则 + 对旧例外的明确处置（先看预览再确认）。"""
+
+    rule: SeriesRuleInput
+    carry_exceptions: bool = Field(
+        description="True=按预览对应关系保留可携带例外；False=清除全部旧例外"
+    )
+    preview_token: str = Field(description="预览接口返回的 token，服务端复核对应关系未变")
+    expected_revision: int | None = None
+    operation_id: str | None = None
+
+
+class InstanceReschedule(BaseModel):
+    """单次改期：以原实例键覆盖为新的 UTC 区间（新日期不作键）。"""
+
+    new_start_utc_min: int
+    new_end_utc_min: int
+    note: str = Field(default="", max_length=2000)
+    expected_revision: int | None = None
+    operation_id: str | None = None
+
+
+class InstanceCancel(BaseModel):
+    """单次取消：保存墓碑。"""
+
+    note: str = Field(default="", max_length=2000)
+    expected_revision: int | None = None
+    operation_id: str | None = None
+
+
+class OffsetChangePreviewRequest(BaseModel):
+    """偏移资料变更预览：给出假设的新偏移段（不立即落库）。"""
+
+    segments: list[dict]
+    from_local_min: int | None = None
+
+
 class OperationQueryResponse(BaseModel):
     operation_id: str
     kind: str

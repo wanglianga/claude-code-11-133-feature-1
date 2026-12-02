@@ -22,7 +22,7 @@ def test_table_has_exact_anchor_transitions(alpha):
     assert [(s.start_utc_min, s.end_utc_min, s.offset_min) for s in seg[:3]] == [
         (-720, 120, 60),
         (120, 300, 120),
-        (300, 1058400, 60),
+        (300, 2103840, 60),
     ]
     assert alpha.offset_at(119) == 60
     assert alpha.offset_at(120) == 120

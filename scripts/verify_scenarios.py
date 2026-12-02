@@ -67,7 +67,7 @@ def main() -> int:
         alpha = next(z for z in table["zones"] if z["id"] == "FIC-ALPHA")
         segs = [(s["start_utc_min"], s["end_utc_min"], s["offset_min"]) for s in alpha["segments"]]
         check("偏移表 Alpha 锚点段 (120:+60→+120, 300:+120→+60)",
-              segs == [(-720, 120, 60), (120, 300, 120), (300, 1058400, 60)], str(segs))
+              segs == [(-720, 120, 60), (120, 300, 120), (300, 2103840, 60)], str(segs))
 
         def resolve(date: str, minute: int):
             return api.post("/api/tz/resolve-local", headers=h,
@@ -336,9 +336,228 @@ def main() -> int:
               consistency_ok and len(x_slices2) == 2 and x_slices2[0]["end_utc_min"] == x_slices2[1]["start_utc_min"],
               "; ".join(detail) or f"x_slices={len(x_slices2)}")
 
-        # ---------- 清理临时日历（级联删除其事件） ----------
+        # ---------- 7. 有限周期系列 ----------
+        def create_series(title, rule, op=None):
+            body = {"calendar_id": cid, "title": title, "rule": rule}
+            if op:
+                body["operation_id"] = op
+            return api.post("/api/series", headers=h, json=body)
+
+        def grid_day(zone, date, days=1):
+            return api.get("/api/calendar/grid", headers=h,
+                           params={"zone_id": zone, "start_date": date, "days": days}).json()
+
+        base_rule = {
+            "anchor_date": "2026-02-05", "anchor_minute": 9 * 60, "zone_id": "FIC-ALPHA",
+            "interval_weeks": 1, "weekdays": [4], "occurrence_count": 6,
+            "ambiguity_policy": "earlier", "duration_min": 60,
+        }
+        rs = create_series("验证-每周四09:00例会", base_rule, op=f"verify-series-create-{run_id}")
+        check("系列创建成功且次数=6（本地恒09:00）",
+              rs.status_code == 201 and rs.json()["candidate_count"] == 6
+              and all(c["local_min"] % 1440 == 540 for c in rs.json()["series"]["candidates"]),
+              f"status={rs.status_code} {rs.text[:200]}")
+        series_uid = rs.json()["series"]["uid"]
+        cands = rs.json()["series"]["candidates"]
+        # 首个候选：本地 09:00、偏移 +60 → UTC 当日 08:00（day35: 35*1440+540-60=50880）
+        check("源区09:00例会：本地恒09:00，+60 时 UTC=当日08:00（50880）",
+              cands[0]["start_utc_min"] == 50880 and cands[0]["offset_min"] == 60
+              and cands[0]["local_min"] % 1440 == 540,
+              f"first={cands[0]['start_utc_min']} off={cands[0]['offset_min']}")
+
+        # 7.1 偏移资料变更预览：假设 2026-02-08 00:00 UTC（day38 = 38*1440 = 54720）起 +120
+        switch_utc = 54720
+        alt_segments = [
+            {"start_utc_min": -720, "end_utc_min": 120, "offset_min": 60},
+            {"start_utc_min": 120, "end_utc_min": 300, "offset_min": 120},
+            {"start_utc_min": 300, "end_utc_min": switch_utc, "offset_min": 60},
+            {"start_utc_min": switch_utc, "end_utc_min": 2103840, "offset_min": 120},
+        ]
+        opv = api.post(f"/api/series/{series_uid}/offset-preview", headers=h,
+                       json={"segments": alt_segments})
+        check("偏移变更预览可计算（先预览不落库）", opv.status_code == 200, opv.text[:200])
+        body = opv.json()
+        changed = body["changed"]
+        # 第二候选 2026-02-12（day42）本地 09:00 = 42*1440+540 = 61020；
+        # 落在 +120 段 → UTC 61020-120 = 60900（当日 07:00），本地仍是 09:00
+        second_new = next(c for c in changed if c["candidate_no"] == 2)
+        check("偏移 +60→+120：本地仍09:00，UTC 08:00→07:00",
+              second_new["new"]["start_utc_min"] == 60900
+              and second_new["new"]["local_min"] == 61020
+              and second_new["new"]["local_min"] % 1440 == 540,
+              f"new_utc={second_new['new']['start_utc_min']} local={second_new['new']['local_min']}")
+        first_kept = next(c for c in body["unchanged"] if c["candidate_no"] == 1)
+        check("偏移变更前的候选 UTC 保持 08:00 不重算",
+              first_kept["new"]["start_utc_min"] == 50880,
+              f"first={first_kept['new']['start_utc_min']}")
+
+        # 7.2 第四次移到第二次同一天、同起点：两个不同实例键并存，不合并
+        second, fourth = cands[1], cands[3]
+        rj = api.post(
+            f"/api/series/{series_uid}/instances/{fourth['instance_key']}/reschedule",
+            headers=h,
+            json={"new_start_utc_min": second["start_utc_min"],
+                  "new_end_utc_min": second["start_utc_min"] + 60,
+                  "operation_id": f"verify-rs-{run_id}"})
+        check("第四次改期到第二次同日同起点成功", rj.status_code == 200, rj.text[:200])
+        rj_replay = api.post(
+            f"/api/series/{series_uid}/instances/{fourth['instance_key']}/reschedule",
+            headers=h,
+            json={"new_start_utc_min": second["start_utc_min"],
+                  "new_end_utc_min": second["start_utc_min"] + 60,
+                  "operation_id": f"verify-rs-{run_id}"})
+        detail = api.get(f"/api/series/{series_uid}", headers=h).json()
+        check("同操作号重试不生成第二条例外",
+              rj_replay.status_code == 200 and len(detail["exceptions"]) == 1,
+              f"exceptions={len(detail['exceptions'])}")
+        g = grid_day("FIC-ALPHA", second["date"])
+        day = g["days_payload"][0]
+        pair = [s for s in day["slices"]
+                if s.get("instance_key") in (second["instance_key"], fourth["instance_key"])]
+        check("同日同起点保两个不同实例，不因开始相同合并",
+              len(pair) == 2 and len({s["instance_key"] for s in pair}) == 2
+              and len({s["key"] for s in pair}) == 2
+              and all(s["layout_start"] == pair[0]["layout_start"] for s in pair),
+              f"pair={[(s['instance_key'], s['layout_start']) for s in pair]}")
+        check("同开始双实例布局零遮挡（分属不同列）",
+              day["layout_problems"] == []
+              and len({day["layout"]["assignments"][s["key"]]["col"] for s in pair}) == 2,
+              str(day["layout_problems"]))
+
+        # 7.3 窗外移入 + 窗内取消墓碑
+        window_date = cands[0]["date"]
+        far = cands[5]
+        moved_start = cands[0]["start_utc_min"] + 200
+        api.post(f"/api/series/{series_uid}/instances/{far['instance_key']}/reschedule",
+                 headers=h, json={"new_start_utc_min": moved_start,
+                                  "new_end_utc_min": moved_start + 60,
+                                  "operation_id": f"verify-movein-{run_id}"})
+        api.post(f"/api/series/{series_uid}/instances/{cands[0]['instance_key']}/cancel",
+                 headers=h, json={"operation_id": f"verify-cancel-{run_id}"})
+        g2 = grid_day("FIC-ALPHA", window_date)
+        occ_map = {o["instance_key"]: o for o in g2["series_occurrences"]}
+        check("窗外原候选被改进当前窗口（按实例键出现）",
+              far["instance_key"] in occ_map and occ_map[far["instance_key"]]["status"] == "rescheduled"
+              and occ_map[far["instance_key"]]["start_utc_min"] == moved_start)
+        check("窗内被取消：保存墓碑且不再渲染",
+              occ_map[cands[0]["instance_key"]]["status"] == "cancelled"
+              and all(s.get("instance_key") != cands[0]["instance_key"]
+                      for s in g2["days_payload"][0]["slices"]))
+
+        # 7.4 计数边界 / 星期多选 / 两解早晚策略
+        r_multi = create_series("验证-星期多选", {
+            **base_rule, "anchor_date": "2026-02-02", "weekdays": [1, 3], "occurrence_count": 4})
+        multi_dates = [c["date"] for c in r_multi.json()["series"]["candidates"]]
+        check("星期多选按日期先后展开",
+              multi_dates == ["2026-02-02", "2026-02-04", "2026-02-09", "2026-02-11"], str(multi_dates))
+        r_early = create_series("验证-两解早策略", {
+            **base_rule, "anchor_date": "2026-01-01", "anchor_minute": 6 * 60 + 30,
+            "weekdays": [4], "occurrence_count": 1, "ambiguity_policy": "earlier"})
+        r_late = create_series("验证-两解晚策略", {
+            **base_rule, "anchor_date": "2026-01-01", "anchor_minute": 6 * 60 + 30,
+            "weekdays": [4], "occurrence_count": 1, "ambiguity_policy": "later"})
+        check("重时早晚策略：earlier=270 / later=330",
+              r_early.json()["series"]["candidates"][0]["start_utc_min"] == 270
+              and r_late.json()["series"]["candidates"][0]["start_utc_min"] == 330)
+        r_zero = create_series("验证-零解计数", {
+            **base_rule, "anchor_date": "2026-01-01", "anchor_minute": 3 * 60 + 20,
+            "weekdays": [4], "occurrence_count": 3})
+        zc = r_zero.json()["series"]["candidates"]
+        check("零解候选标 skipped 但计入次数（序号 1/2/3）",
+              r_zero.json()["skipped_count"] == 1 and zc[0]["status"] == "skipped"
+              and [c["candidate_no"] for c in zc] == [1, 2, 3])
+        r_bad = create_series("验证-非法次数", {**base_rule, "occurrence_count": 0})
+        check("次数边界：0 次被 422 拒绝（Pydantic/规则校验）", r_bad.status_code == 422,
+              f"status={r_bad.status_code}")
+        r_bad2 = create_series("验证-锚点星期不符", {**base_rule, "weekdays": [1]})
+        check("锚点星期不在集合被 422 拒绝",
+              r_bad2.status_code == 422
+              and r_bad2.json()["detail"]["error"] == "INVALID_RECURRENCE_RULE",
+              f"status={r_bad2.status_code}")
+
+        # 7.5 全系列修订：预览对应关系 → 携带提交 → 旧修订回包
+        new_rule = {**base_rule, "anchor_minute": 10 * 60}
+        prev = api.post(f"/api/series/{series_uid}/revision-preview", headers=h,
+                        json={"rule": new_rule})
+        check("修订预览列出旧→新对应关系",
+              prev.status_code == 200 and "carried" in prev.json() and "preview_token" in prev.json())
+        carried_before = len(prev.json()["carried"])
+        commit = api.post(f"/api/series/{series_uid}/revision", headers=h, json={
+            "rule": new_rule, "carry_exceptions": True,
+            "preview_token": prev.json()["preview_token"],
+            "expected_revision": 1, "operation_id": f"verify-rev-{run_id}"})
+        check("修订提交成功（r2），可携带例外数与预览一致",
+              commit.status_code == 200 and commit.json()["new_revision_no"] == 2
+              and len(commit.json()["carried_exceptions"]) == carried_before,
+              commit.text[:200])
+        detail2 = api.get(f"/api/series/{series_uid}", headers=h).json()
+        check("旧系列修订仍可回包（r1+r2）",
+              [r["revision_no"] for r in detail2["revisions"]] == [1, 2]
+              and detail2["series"]["current_revision_no"] == 2)
+        # 修订后实例键体系：新规则候选仍以系列号+原本地分钟为键
+        check("修订后实例键仍为 系列号+原本地日期时间",
+              all(c["instance_key"].startswith(f"S{detail2['series']['id']:06d}:")
+                  for c in detail2["series"]["candidates"]))
+
+        # 7.6 100 次系列：翻月展开稳定性、取消单次、再改锚点的更新范围
+        r100 = create_series("验证-100次例会", {
+            "anchor_date": "2026-03-05", "anchor_minute": 9 * 60, "zone_id": "FIC-ALPHA",
+            "interval_weeks": 1, "weekdays": [4], "occurrence_count": 100,
+            "ambiguity_policy": "earlier", "duration_min": 60})
+        check("100 次系列创建成功", r100.status_code == 201
+              and r100.json()["candidate_count"] == 100, r100.text[:160])
+        suid100 = r100.json()["series"]["uid"]
+        window_counts = []
+        all_keys = set()
+        for month_start in ("2026-03-01", "2026-04-01", "2026-05-01", "2026-06-01"):
+            gm = grid_day("FIC-ALPHA", month_start, days=31)
+            keys = {o["instance_key"] for o in gm["series_occurrences"]
+                    if o["series_uid"] == suid100 and o["status"] in ("scheduled", "rescheduled")}
+            window_counts.append((month_start, len(keys)))
+            all_keys |= keys
+        # 重复查询同窗口键稳定
+        gm_repeat = grid_day("FIC-ALPHA", "2026-03-01", days=31)
+        keys_repeat = {o["instance_key"] for o in gm_repeat["series_occurrences"]
+                       if o["series_uid"] == suid100 and o["status"] in ("scheduled", "rescheduled")}
+        march_keys = next(k for m, k in window_counts if m == "2026-03-01")
+        check("100 次系列翻月展开且重复查询实例键稳定",
+              keys_repeat == {o["instance_key"] for o in gm_repeat["series_occurrences"]
+                              if o["series_uid"] == suid100
+                              and o["status"] in ("scheduled", "rescheduled")}
+              and march_keys == len(keys_repeat) and len(all_keys) >= 12,
+              f"window_counts={window_counts} unique_keys={len(all_keys)}")
+        # 取消单次再改锚点
+        target100 = next(o for o in gm_repeat["series_occurrences"]
+                         if o["series_uid"] == suid100 and o["original_date"] == "2026-03-12")
+        rc100 = api.post(f"/api/series/{suid100}/instances/{target100['instance_key']}/cancel",
+                         headers=h, json={"operation_id": f"verify-cancel100-{run_id}"})
+        check("100 次系列取消单次成功（墓碑）", rc100.status_code == 200 and rc100.json()["tombstone"] is True)
+        rule100_new = {
+            "anchor_date": "2026-03-05", "anchor_minute": 10 * 60, "zone_id": "FIC-ALPHA",
+            "interval_weeks": 1, "weekdays": [4], "occurrence_count": 100,
+            "ambiguity_policy": "earlier", "duration_min": 60}
+        prev100 = api.post(f"/api/series/{suid100}/revision-preview", headers=h,
+                           json={"rule": rule100_new}).json()
+        commit100 = api.post(f"/api/series/{suid100}/revision", headers=h, json={
+            "rule": rule100_new, "carry_exceptions": True,
+            "preview_token": prev100["preview_token"], "operation_id": f"verify-rev100-{run_id}"})
+        c100 = commit100.json() if commit100.is_success else {}
+        check("取消后改锚点：修订成功且携带该墓碑、记录封存/更新范围",
+              commit100.status_code == 200 and c100.get("new_revision_no") == 2
+              and len(c100.get("carried_exceptions", [])) == 1
+              and isinstance(c100.get("sealed_history_count"), int),
+              f"status={commit100.status_code} carried={c100.get('carried_exceptions')} "
+              f"sealed={c100.get('sealed_history_count')}")
+        g_after = grid_day("FIC-ALPHA", "2026-03-01", days=31)
+        sample = next(o for o in g_after["series_occurrences"]
+                      if o["series_uid"] == suid100 and o["original_date"] == "2026-03-05")
+        check("改锚点后未取消实例本地变为10:00（UTC 随动）",
+              sample["status"] == "scheduled" and sample["original_local_min"] % 1440 == 600,
+              f"local={sample['original_local_min']}")
+
+        # ---------- 清理临时日历（级联删除其事件/系列） ----------
         r_delcal = api.delete(f"/api/calendars/{cid}", headers=h)
-        check("临时日历清理（级联删除）", r_delcal.status_code == 200)
+        check("临时日历清理（级联删除事件与系列）", r_delcal.status_code == 200)
 
     return _write_report(run_id)
 

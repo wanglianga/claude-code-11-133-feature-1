@@ -67,6 +67,15 @@ export interface Slice {
   key: string;
   event_uid: string;
   event_no: number;
+  kind?: 'event' | 'series';
+  series_uid?: string;
+  series_id?: number;
+  instance_key?: string;
+  candidate_no?: number;
+  series_revision_no?: number;
+  instance_status?: 'scheduled' | 'skipped' | 'rescheduled' | 'cancelled';
+  frozen?: boolean;
+  exception_kind?: 'reschedule' | 'cancel' | null;
   calendar_id: number;
   calendar_name: string;
   color: string;
@@ -132,7 +141,125 @@ export interface GridResponse {
   table_epoch_utc: string;
   days_payload: DayPayload[];
   events: EventInfo[];
+  series_occurrences?: SeriesOccurrence[];
   conflict_pairs: Array<{ event_uid_a: string; event_uid_b: string }>;
+}
+
+// ---------------------------------------------------------------------------
+// 有限周期系列
+// ---------------------------------------------------------------------------
+
+export interface SeriesRule {
+  anchor_date: string;
+  anchor_minute: number;
+  zone_id: string;
+  interval_weeks: number;
+  weekdays: number[];
+  occurrence_count: number;
+  ambiguity_policy: 'earlier' | 'later';
+  duration_min: number;
+}
+
+export interface SeriesCandidate {
+  candidate_no: number;
+  date: string;
+  local_min: number;
+  local_label: string;
+  status: 'scheduled' | 'skipped';
+  start_utc_min: number | null;
+  end_utc_min: number | null;
+  offset_min: number | null;
+  chosen: 'earlier' | 'later' | 'unique' | null;
+  instance_key: string;
+}
+
+export interface SeriesInfo {
+  id: number;
+  uid: string;
+  calendar_id: number;
+  title: string;
+  description: string;
+  current_revision_no: number;
+  current_rule?: SeriesRule;
+  zone_signature?: string;
+  cutover_utc_min?: number | null;
+  candidates?: SeriesCandidate[];
+  created_at?: string | null;
+  updated_at?: string | null;
+}
+
+export interface SeriesException {
+  id: number;
+  series_id: number;
+  revision_no: number;
+  instance_key: string;
+  candidate_no: number;
+  original_local_min: number;
+  kind: 'reschedule' | 'cancel';
+  new_start_utc_min: number | null;
+  new_end_utc_min: number | null;
+  note: string;
+  created_at?: string | null;
+}
+
+export interface SeriesOccurrence {
+  instance_key: string;
+  series_id: number;
+  series_uid: string;
+  revision_no: number;
+  candidate_no: number;
+  original_date: string;
+  original_local_min: number;
+  baseline_status: 'scheduled' | 'skipped';
+  status: 'scheduled' | 'skipped' | 'rescheduled' | 'cancelled';
+  start_utc_min: number | null;
+  end_utc_min: number | null;
+  duration_min: number | null;
+  frozen: boolean;
+  exception_kind: 'reschedule' | 'cancel' | null;
+  exception_id: number | null;
+  offset_min: number | null;
+  calendar_id: number;
+  title: string;
+  description: string;
+  created_zone_id: string;
+}
+
+export interface RevisionMapping {
+  candidate_no: number;
+  old_instance_key: string;
+  new_instance_key: string;
+  old_date: string;
+  new_date: string;
+  exception_kind: 'reschedule' | 'cancel';
+  new_start_utc_min: number | null;
+  new_end_utc_min: number | null;
+}
+
+export interface UnmatchedException {
+  instance_key: string;
+  exception_kind: 'reschedule' | 'cancel';
+  candidate_no?: number;
+  new_instance_key?: string;
+  reason: string;
+  new_start_utc_min?: number | null;
+  new_end_utc_min?: number | null;
+}
+
+export interface RevisionPreview {
+  series_uid: string;
+  series_id: number;
+  current_revision_no: number;
+  old_rule: SeriesRule;
+  new_rule: SeriesRule;
+  cutover_utc_min: number;
+  carried: RevisionMapping[];
+  unmatched_exceptions: UnmatchedException[];
+  sealed_history: unknown[];
+  new_candidates: SeriesCandidate[];
+  replaced_old_instances: unknown[];
+  preview_token: string;
+  unmatched_count: number;
 }
 
 export interface LocalTimeInput {
@@ -308,4 +435,81 @@ export const api = {
       `/calendar/day-layout?${p.toString()}`,
     );
   },
+
+  // ----- 有限周期系列 -----
+  listSeries: (calendarId?: number | null) => {
+    const qs = calendarId != null ? `?calendar_id=${calendarId}` : '';
+    return request<{ series: SeriesInfo[] }>('GET', `/series${qs}`);
+  },
+  createSeries: (body: {
+    calendar_id: number;
+    title: string;
+    description?: string;
+    rule: SeriesRule;
+    operation_id?: string;
+  }) =>
+    request<{
+      series: SeriesInfo;
+      candidate_count: number;
+      scheduled_count: number;
+      skipped_count: number;
+      operation_id?: string;
+    }>('POST', '/series', body, body.operation_id),
+  seriesDetail: (uid: string) =>
+    request<{
+      series: SeriesInfo;
+      revisions: Array<{ revision_no: number; is_current: boolean; rule: SeriesRule; cutover_utc_min: number | null }>;
+      exceptions: SeriesException[];
+      frozen_instances: unknown[];
+    }>('GET', `/series/${uid}`),
+  revisionPreview: (uid: string, rule: SeriesRule) =>
+    request<RevisionPreview>('POST', `/series/${uid}/revision-preview`, { rule }),
+  commitRevision: (
+    uid: string,
+    body: {
+      rule: SeriesRule;
+      carry_exceptions: boolean;
+      preview_token: string;
+      expected_revision?: number;
+      operation_id?: string;
+    },
+  ) => request<Record<string, unknown>>('POST', `/series/${uid}/revision`, body, body.operation_id),
+  rescheduleInstance: (
+    uid: string,
+    instanceKey: string,
+    body: {
+      new_start_utc_min: number;
+      new_end_utc_min: number;
+      note?: string;
+      expected_revision?: number;
+      operation_id?: string;
+    },
+  ) =>
+    request<{ exception: SeriesException; conflicts: unknown[]; conflict_count: number; operation_id?: string }>(
+      'POST',
+      `/series/${uid}/instances/${encodeURIComponent(instanceKey)}/reschedule`,
+      body,
+      body.operation_id,
+    ),
+  cancelInstance: (
+    uid: string,
+    instanceKey: string,
+    body: { note?: string; expected_revision?: number; operation_id?: string } = {},
+  ) =>
+    request<{ exception: SeriesException; tombstone: boolean; operation_id?: string }>(
+      'POST',
+      `/series/${uid}/instances/${encodeURIComponent(instanceKey)}/cancel`,
+      body,
+      body.operation_id,
+    ),
+  restoreInstance: (uid: string, instanceKey: string) =>
+    request<{ ok: boolean; instance_key: string }>(
+      'DELETE',
+      `/series/${uid}/instances/${encodeURIComponent(instanceKey)}/exception`,
+    ),
+  offsetPreview: (uid: string, segments: Array<Record<string, number>>, fromLocalMin?: number | null) =>
+    request<Record<string, unknown>>('POST', `/series/${uid}/offset-preview`, {
+      segments,
+      from_local_min: fromLocalMin ?? null,
+    }),
 };

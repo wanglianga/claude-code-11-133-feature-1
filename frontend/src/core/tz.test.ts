@@ -21,7 +21,7 @@ describe('虚构偏移表锚点（TS 镜像）', () => {
     expect(alpha.segments.map((s) => [s.start_utc_min, s.end_utc_min, s.offset_min])).toEqual([
       [-720, 120, 60],
       [120, 300, 120],
-      [300, 1058400, 60],
+      [300, 2103840, 60],
     ]);
   });
 
