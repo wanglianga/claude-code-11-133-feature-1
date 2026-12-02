@@ -1,0 +1,18 @@
+# 后端镜像构建上下文为仓库根目录，排除与镜像无关/庞大的内容
+.git
+.gitignore
+.venv
+**/__pycache__
+**/*.pyc
+frontend
+node_modules
+**/node_modules
+frontend/dist
+scripts
+docs
+*.md
+!CLAUDE.md
+/tmp
+*.log
+.idea
+.vscode

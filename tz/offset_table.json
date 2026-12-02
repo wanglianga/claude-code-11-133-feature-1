@@ -1,0 +1,59 @@
+{
+  "schema": "fictional-offset-table/v1",
+  "description": "本应用唯一的时区依据：所有时区都是本表定义的虚构分区，不使用浏览器/系统时区。坐标为自 epoch_utc 起算的 UTC 整数分钟；每个段为左闭右开 [start_utc_min, end_utc_min)，offset_min 为相对 UTC 的整数分钟偏移（本地墙钟坐标 = utc_min + offset_min）。覆盖范围之外的时间一律拒绝，不猜测浏览器时区。",
+  "epoch_utc": "2026-01-01T00:00:00Z",
+  "anchor_facts": {
+    "alpha_gap": {
+      "transition_utc_min": 120,
+      "offset_before": 60,
+      "offset_after": 120,
+      "nonexistent_local_range_min": [180, 240],
+      "note": "UTC 第120分钟偏移 +60→+120；本地墙钟 [180,240)（03:00-04:00）不存在，反解零解。"
+    },
+    "alpha_fold": {
+      "transition_utc_min": 300,
+      "offset_before": 120,
+      "offset_after": 60,
+      "duplicated_local_range_min": [360, 420],
+      "note": "UTC 第300分钟偏移 +120→+60；本地墙钟 [360,420)（06:00-07:00）出现两次，反解两解：早一次 utc=270(offset+120)，晚一次 utc=330(offset+60)。"
+    }
+  },
+  "zones": [
+    {
+      "id": "FIC-ALPHA",
+      "name": "虚构 Alpha 区（FXT）",
+      "description": "题目锚点区：UTC 120 分钟春季跳变（+60→+120，本地[180,240)空缺），UTC 300 分钟秋季回拨（+120→+60，本地[360,420)重复）。",
+      "segments": [
+        { "start_utc_min": -720, "end_utc_min": 120, "offset_min": 60 },
+        { "start_utc_min": 120, "end_utc_min": 300, "offset_min": 120 },
+        { "start_utc_min": 300, "end_utc_min": 1058400, "offset_min": 60 }
+      ]
+    },
+    {
+      "id": "FIC-BETA",
+      "name": "虚构 Beta 区（BXT）",
+      "description": "恒定偏移 +420 分钟（UTC+07:00），用于跨地区投影对照。",
+      "segments": [
+        { "start_utc_min": -720, "end_utc_min": 1058400, "offset_min": 420 }
+      ]
+    },
+    {
+      "id": "FIC-GAMMA",
+      "name": "虚构 Gamma 区（GXT）",
+      "description": "恒定偏移 -300 分钟（UTC-05:00），用于跨地区投影对照。",
+      "segments": [
+        { "start_utc_min": -720, "end_utc_min": 1058400, "offset_min": -300 }
+      ]
+    },
+    {
+      "id": "FIC-DELTA",
+      "name": "虚构 Delta 区（DXT）",
+      "description": "双跳变区：UTC 第600分钟 +0→+60（本地[600,660)空缺），UTC 第1200分钟 +60→+0（本地[1200,1260)重复）。",
+      "segments": [
+        { "start_utc_min": -720, "end_utc_min": 600, "offset_min": 0 },
+        { "start_utc_min": 600, "end_utc_min": 1200, "offset_min": 60 },
+        { "start_utc_min": 1200, "end_utc_min": 1058400, "offset_min": 0 }
+      ]
+    }
+  ]
+}
